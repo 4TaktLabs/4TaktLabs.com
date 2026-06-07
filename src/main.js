@@ -22,7 +22,10 @@ const FIRE_ANGLE = [0, 3 * Math.PI, Math.PI, 2 * Math.PI];
 // ─── Palette ─────────────────────────────────────────────────────────────────
 const C_STRUCT = 0x5c7184;  // faint structural lines
 const C_BRIGHT = 0xdfe9f4;  // moving parts
-const C_ACCENT = new THREE.Color('#ff6a3d'); // ignition
+const C_IGNITE_CORE = 0xfff4e8;
+const C_IGNITE_HOT = 0xff6a3d;
+const C_IGNITE_WARM = 0xff9a5a;
+const SPARK_COUNT = 10;
 
 const IDLE_RPM = 1;
 const MAX_RPM = 6;
@@ -32,22 +35,6 @@ const BASE_CRANK_SPEED = 1.5; // rad/s at idle
 
 // ─── DOM ─────────────────────────────────────────────────────────────────────
 const container = document.getElementById('canvas-container');
-const revHint = document.querySelector('.rev-hint');
-const logoImg = document.querySelector('.logo');
-const logoPlaceholder = document.querySelector('.logo-placeholder');
-const brandName = document.querySelector('.brand-name');
-
-if (logoImg) {
-  logoImg.addEventListener('load', () => {
-    logoImg.hidden = false;
-    logoPlaceholder?.classList.add('hidden');
-    brandName?.classList.add('hidden');
-  });
-  logoImg.addEventListener('error', () => {
-    logoImg.hidden = true;
-  });
-}
-
 // ─── Renderer / scene ──────────────────────────────────────────────────────────
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#06070a');
@@ -214,22 +201,49 @@ for (let i = 0; i < CYLINDERS; i++) {
   sleeve.position.set(x, 0.0, 0);
   engine.add(sleeve);
 
-  // --- Ignition flash (additive glow, off most of the time) ---
-  const flashMat = new THREE.MeshBasicMaterial({
-    color: C_ACCENT.clone(),
+  // --- Ignition burst (multi-layer, off most of the time) ---
+  const igniteGroup = new THREE.Group();
+  igniteGroup.position.set(x, 0.5, 0);
+  engine.add(igniteGroup);
+
+  const coreMat = new THREE.MeshBasicMaterial({
+    color: C_IGNITE_CORE,
     transparent: true,
     opacity: 0,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  const flash = new THREE.Mesh(new THREE.SphereGeometry(0.16, 18, 18), flashMat);
-  flash.position.set(x, 0.42, 0);
-  engine.add(flash);
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.035, 10, 10), coreMat);
+  igniteGroup.add(core);
 
-  // bright top ring that lights up on ignition
-  const fireRing = ringXZ(BORE_R, 0.52, C_ACCENT.clone(), 0, 56);
-  fireRing.position.x = x;
-  engine.add(fireRing);
+  const haloMat = new THREE.MeshBasicMaterial({
+    color: C_IGNITE_HOT,
+    transparent: true,
+    opacity: 0,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const halo = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 14), haloMat);
+  igniteGroup.add(halo);
+
+  const shockRings = [];
+  for (let r = 0; r < 3; r++) {
+    const shock = ringXZ(BORE_R * 0.32 + r * 0.04, 0, C_IGNITE_WARM, 0, 40);
+    shock.visible = false;
+    igniteGroup.add(shock);
+    shockRings.push(shock);
+  }
+
+  const sparkAngles = Array.from({ length: SPARK_COUNT }, (_, s) => (s / SPARK_COUNT) * Math.PI * 2);
+  const sparkGeo = new THREE.BufferGeometry();
+  const sparkPositions = new Float32Array(SPARK_COUNT * 6);
+  sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPositions, 3));
+  const sparks = new THREE.LineSegments(sparkGeo, lineMat(C_IGNITE_CORE, 0));
+  igniteGroup.add(sparks);
+
+  // brief chamber flash inside bore
+  const chamberFlash = ringXZ(BORE_R * 0.55, -0.12, C_IGNITE_HOT, 0, 32);
+  igniteGroup.add(chamberFlash);
 
   pistonAssemblies.push({
     x,
@@ -237,18 +251,16 @@ for (let i = 0; i < CYLINDERS; i++) {
     fireAngle: FIRE_ANGLE[i],
     rod,
     pistonGroup,
-    flashMat,
-    flash,
-    fireRing,
+    coreMat,
+    halo,
+    haloMat,
+    shockRings,
+    sparks,
+    sparkPositions,
+    sparkAngles,
+    chamberFlash,
   });
 }
-
-// Floor grid (subtle blueprint plane)
-const grid = new THREE.GridHelper(24, 48, C_STRUCT, C_STRUCT);
-grid.position.y = -1.5;
-grid.material.transparent = true;
-grid.material.opacity = 0.12;
-scene.add(grid);
 
 // ─── Kinematics ────────────────────────────────────────────────────────────────
 function updateMechanism(theta) {
@@ -272,14 +284,47 @@ function updateIgnition(cycleAngle, intensity) {
   pistonAssemblies.forEach((a) => {
     let d = (cycleAngle - a.fireAngle) % (4 * Math.PI);
     if (d < 0) d += 4 * Math.PI;
-    const win = 0.4;
-    let flash = d < win ? Math.pow(1 - d / win, 2.2) : 0;
-    flash *= 0.7 + intensity * 0.6;
+    const win = 0.38;
+    let flash = d < win ? Math.pow(1 - d / win, 2.4) : 0;
+    flash *= 0.75 + intensity * 0.65;
     maxFlash = Math.max(maxFlash, flash);
 
-    a.flashMat.opacity = flash * 0.85;
-    a.flash.scale.setScalar(0.6 + flash * 0.9);
-    a.fireRing.material.opacity = flash * 0.9;
+    // white-hot core
+    a.coreMat.opacity = flash * 1.1;
+
+    // expanding heat halo
+    a.haloMat.opacity = flash * 0.4;
+    a.halo.scale.setScalar(0.35 + flash * 1.1);
+
+    // staggered shockwave rings
+    a.shockRings.forEach((ring, i) => {
+      const lag = i * 0.12;
+      const ringFlash = Math.max(0, flash - lag);
+      ring.visible = ringFlash > 0.02;
+      ring.material.opacity = ringFlash * (0.65 - i * 0.15);
+      ring.scale.setScalar(1 + ringFlash * (0.7 + i * 0.45));
+    });
+
+    // radial spark burst
+    const sparkLen = flash * 0.18;
+    a.sparks.material.opacity = flash * 0.7;
+    for (let s = 0; s < SPARK_COUNT; s++) {
+      const angle = a.sparkAngles[s];
+      const inner = 0.025;
+      const outer = inner + sparkLen * (0.5 + (s % 3) * 0.1);
+      const base = s * 6;
+      a.sparkPositions[base] = Math.cos(angle) * inner;
+      a.sparkPositions[base + 1] = 0;
+      a.sparkPositions[base + 2] = Math.sin(angle) * inner;
+      a.sparkPositions[base + 3] = Math.cos(angle) * outer;
+      a.sparkPositions[base + 4] = (s % 2) * 0.02;
+      a.sparkPositions[base + 5] = Math.sin(angle) * outer;
+    }
+    a.sparks.geometry.attributes.position.needsUpdate = true;
+
+    // chamber flash ring inside bore
+    a.chamberFlash.material.opacity = flash * 0.45;
+    a.chamberFlash.scale.setScalar(0.7 + flash * 0.8);
   });
   return maxFlash;
 }
@@ -297,7 +342,6 @@ window.addEventListener(
     e.preventDefault();
     rpmTarget = Math.min(MAX_RPM, rpmTarget + Math.abs(e.deltaY) * SCROLL_SENSITIVITY);
     lastScroll = performance.now();
-    revHint?.classList.add('active');
   },
   { passive: false }
 );
@@ -311,7 +355,6 @@ window.addEventListener('touchmove', (e) => {
   if (Math.abs(delta) > 2) {
     rpmTarget = Math.min(MAX_RPM, rpmTarget + Math.abs(delta) * 0.009);
     lastScroll = performance.now();
-    revHint?.classList.add('active');
     touchY = e.touches[0].clientY;
   }
 });
@@ -330,7 +373,6 @@ function animate() {
 
   if (performance.now() - lastScroll > 600) {
     rpmTarget = THREE.MathUtils.lerp(rpmTarget, IDLE_RPM, 1 - RPM_DECAY);
-    if (rpmTarget < IDLE_RPM + 0.05) revHint?.classList.remove('active');
   }
 
   rpm = THREE.MathUtils.lerp(rpm, rpmTarget, 0.07);
@@ -345,7 +387,7 @@ function animate() {
 
   engine.rotation.y = Math.sin(clock.elapsedTime * 0.15) * 0.05;
 
-  bloomPass.strength = 0.45 + intensity * 0.2 + maxFlash * 0.5;
+  bloomPass.strength = 0.38 + intensity * 0.18 + maxFlash * 0.45;
 
   composer.render();
 }
